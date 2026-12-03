@@ -2125,7 +2125,12 @@ function render(){
   document.querySelectorAll("thead th").forEach(function(th){
     const arrow = th.querySelector(".arrow");
     if (!arrow) return;
-    arrow.textContent = (+th.dataset.k === sortKey) ? (sortDir === 1 ? "A-Z" : "Z-A") : "";
+    const active = +th.dataset.k === sortKey;
+    if (active && sortKey === 5){
+      arrow.textContent = sortDir === 1 ? "\u2191" : "\u2193";
+    } else {
+      arrow.textContent = active ? (sortDir === 1 ? "A-Z" : "Z-A") : "";
+    }
   });
 
   paintSpeakerTallies();
@@ -2135,7 +2140,7 @@ document.querySelectorAll("thead th").forEach(function(th){
   if (!th.dataset.k) return;
   th.addEventListener("click", function(){
     const k = +th.dataset.k;
-    if (k === sortKey){ sortDir *= -1; } else { sortKey = k; sortDir = 1; }
+    if (k === sortKey){ sortDir *= -1; } else { sortKey = k; sortDir = (k === 5 ? -1 : 1); }
     render();
   });
 });
