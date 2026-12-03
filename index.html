@@ -73,6 +73,15 @@
   .status { font-size:12.5px; color:var(--muted); margin:-4px 0 12px; min-height:1.2em; }
   .status.err { color:#8a3a3a; }
   .status b { color:var(--ink); font-weight:normal; }
+
+  /* --- name sign-in --- */
+  .who { display:flex; flex-wrap:wrap; gap:10px; align-items:center;
+    border:1px solid var(--line); background:#fff; border-radius:3px;
+    padding:9px 11px; margin-bottom:12px; font-size:14px; }
+  .who label { color:var(--muted); font-size:13px; }
+  .who input[type=text] { min-width:190px; flex:1 1 190px; }
+  .who-note { color:var(--muted); font-size:12px; flex-basis:100%; }
+  .who b { font-weight:normal; color:var(--accent); }
   #toast { position:fixed; left:50%; bottom:22px; transform:translateX(-50%) translateY(12px);
     background:#22201c; color:#faf8f3; font-size:13px; padding:9px 14px; border-radius:4px;
     opacity:0; pointer-events:none; transition:opacity .18s, transform .18s; z-index:100; max-width:80vw; }
@@ -83,6 +92,21 @@
 
 <h1>Thomistic Institute U.S. Speaker Menu: Full Lecture Index</h1>
 <div class="sub">Source: U.S. Speaker Menu, 151 pp. One row per listed lecture. Availability is per speaker and reflects the menu's markers for spring 2027 (Jan-May 2027); it defaults to Yes where the menu states no restriction. Notes carry the menu's own rider in substance. Blank notes means no stated restriction, not a confirmed booking.</div>
+
+<div class="who" id="who">
+  <span id="whoSignedOut" style="display:contents">
+    <label for="nameInput">Your name</label>
+    <input type="text" id="nameInput" placeholder="e.g. Maria Alvarez" autocomplete="off"
+           maxlength="60" list="nameOptions">
+    <datalist id="nameOptions"></datalist>
+    <button type="button" id="signInBtn">Continue</button>
+    <span class="who-note">No password, like when2meet. The same name gets the same picks in any browser &mdash; so type it the way you did before.</span>
+  </span>
+  <span id="whoSignedIn" hidden style="display:contents">
+    <span>Signed in as <b id="whoName"></b></span>
+    <button type="button" id="signOutBtn">Not you?</button>
+  </span>
+</div>
 
 <div class="bar">
   <details id="themeBox">
@@ -1837,8 +1861,10 @@ function esc(s){
      "local"    -> picks live in this browser only (demo / offline testing)
      "supabase" -> picks are shared with everyone who opens the page
 
-   To go live: create a Supabase project, run the SQL in the notes below,
-   then fill in supabaseUrl + supabaseKey (the ANON key, never service_role).
+   To go live: create a Supabase project, run supabase-name-signin.sql in the
+   SQL editor, then fill in supabaseUrl + supabaseKey (the ANON key, never
+   service_role). Identity is a typed name, when2meet-style: sign_in(name)
+   returns a stable voters.id, so the same name gets the same picks anywhere.
    ========================================================================= */
 const CONFIG = {
   mode: "supabase",
@@ -1846,7 +1872,10 @@ const CONFIG = {
   supabaseKey: "sb_publishable_jEzswfOvBmiH60n-hDcrqg_f7OtSz9q",
   tallyView: "lecture_tallies",
   speakerView: "speaker_tallies",
-  votesTable: "votes"
+  signInFn: "sign_in",
+  setVoteFn: "set_vote",
+  myVotesFn: "my_votes",
+  nameSuggestFn: "name_suggestions"
 };
 
 const counts = Object.create(null);   // lecture_id -> number of picks
@@ -1854,13 +1883,14 @@ const speakerVotes = Object.create(null); // speaker_slug -> number of distinct 
 const mine = new Set();               // lecture_ids this visitor picked
 const pending = new Set();            // ids with a request in flight
 let rowRefs = Object.create(null);
-let userId = null;
-let canVote = false;
+let userId = null;                    // voters.id handed back by sign_in(name)
+let userName = "";                    // the name as the server stored it
 let booted = false;
 let store = null;
 
 const LS_COUNTS = "ti-speaker-votes-counts-v1";
 const LS_MINE = "ti-speaker-votes-mine-v1";
+const LS_VOTER = "ti-speaker-voter-v1";   // { id, name } remembered across visits
 
 function lsGet(k, d){
   try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch(e){ return d; }
@@ -1886,7 +1916,23 @@ const localStore = {
     rebuildSpeakerTallyFromMine();
   },
   async refresh(){ rebuildSpeakerTallyFromMine(); },
+  async refreshTallies(){ rebuildSpeakerTallyFromMine(); },
   async refreshSpeakerTallies(){ rebuildSpeakerTallyFromMine(); },
+  async signIn(name){
+    const clean = normalizeName(name);
+    if (clean.length < 2) throw new Error("Please enter at least two characters.");
+    userName = clean;
+    userId = "local-" + clean.toLowerCase();
+    lsSet(LS_VOTER, { id: userId, name: userName });
+    return userName;
+  },
+  async signOut(){
+    userId = null;
+    userName = "";
+    mine.clear();
+    lsSet(LS_VOTER, null);
+  },
+  async nameSuggestions(){ return []; },
   async setVote(id, want){
     await new Promise(function(r){ setTimeout(r, 160); });  // feel real, catch races
     lsSet(LS_COUNTS, counts);
@@ -1896,22 +1942,36 @@ const localStore = {
 
 /* --- shared store: Supabase --- */
 let db = null;
+
+// Identity is a plain name. sign_in() upserts a row in voters keyed on the
+// normalized name (lower + collapse whitespace) and returns its uuid, so the
+// same name typed on a different browser resolves to the same voter_id and
+// therefore the same picks. No passwords, no email, no auth.users rows.
+function normalizeName(s){
+  return String(s || "").replace(/\s+/g, " ").trim();
+}
+
 const supaStore = {
   async init(){
     const mod = await import("https://esm.sh/@supabase/supabase-js@2");
     db = mod.createClient(CONFIG.supabaseUrl, CONFIG.supabaseKey);
 
-    const cur = await db.auth.getSession();
-    let session = cur.data.session;
-    if (!session){
-      const res = await db.auth.signInAnonymously();
-      if (res.error) throw res.error;
-      session = res.data.session;
+    // Tallies are publicly readable and do not depend on who you are.
+    await this.refreshTallies();
+
+    // Restore a previous sign-in on this browser, then verify it with the
+    // server so a stale or renamed record cannot silently hijack the session.
+    const saved = lsGet(LS_VOTER, null);
+    if (saved && saved.name){
+      try {
+        await this.signIn(saved.name);
+      } catch (e){
+        lsSet(LS_VOTER, null);
+      }
     }
-    userId = session.user.id;
-    await this.refresh();
   },
-  async refresh(){
+
+  async refreshTallies(){
     Object.keys(counts).forEach(function(k){ delete counts[k]; });
 
     // PostgREST caps a response at 1000 rows, so page through the view.
@@ -1924,13 +1984,22 @@ const supaStore = {
       from += 1000;
     }
 
-    mine.clear();
-    const mv = await db.from(CONFIG.votesTable).select("lecture_id").eq("voter_id", userId);
-    if (mv.error) throw mv.error;
-    (mv.data || []).forEach(function(r){ mine.add(r.lecture_id); });
-
     await this.refreshSpeakerTallies();
   },
+
+  // Pull the signed-in voter's own picks. Called after sign-in, not at boot,
+  // because before sign-in we have no voter_id to ask about.
+  async refresh(){
+    await this.refreshTallies();
+    if (!userId) return;
+    mine.clear();
+    const mv = await db.rpc(CONFIG.myVotesFn, { p_voter: userId });
+    if (mv.error) throw mv.error;
+    (mv.data || []).forEach(function(r){
+      mine.add(typeof r === "string" ? r : r.lecture_id);
+    });
+  },
+
   // Speaker tallies count distinct voters, not votes: the view groups by
   // speaker and counts voter_id with DISTINCT, so one person who ticks five
   // of a speaker's lectures still contributes 1.
@@ -1945,15 +2014,46 @@ const supaStore = {
       from += 1000;
     }
   },
+
+  async signIn(name){
+    const clean = normalizeName(name);
+    if (clean.length < 2) throw new Error("Please enter at least two characters.");
+    const res = await db.rpc(CONFIG.signInFn, { p_name: clean });
+    if (res.error) throw res.error;
+    const row = Array.isArray(res.data) ? res.data[0] : res.data;
+    if (!row || !row.id) throw new Error("Could not sign in.");
+
+    userId = row.id;
+    userName = row.name;
+    lsSet(LS_VOTER, { id: userId, name: userName });
+    await this.refresh();
+    return userName;
+  },
+
+  async signOut(){
+    userId = null;
+    userName = "";
+    mine.clear();
+    lsSet(LS_VOTER, null);
+  },
+
+  // The name list is exposed for the datalist so people re-use their exact
+  // spelling instead of creating a near-duplicate voter.
+  async nameSuggestions(){
+    const res = await db.rpc(CONFIG.nameSuggestFn);
+    if (res.error) return [];
+    return (res.data || []).map(function(r){ return typeof r === "string" ? r : r.name; });
+  },
+
+  // All writes go through one server-side function: it inserts with
+  // ON CONFLICT DO NOTHING (idempotent) or deletes, so a double-click or a
+  // retried request cannot inflate the tally.
   async setVote(id, want){
-    if (want){
-      const res = await db.from(CONFIG.votesTable).insert({ lecture_id: id, voter_id: userId });
-      if (res.error && res.error.code !== "23505") throw res.error;  // 23505 = already recorded
-    } else {
-      const res = await db.from(CONFIG.votesTable).delete()
-        .eq("lecture_id", id).eq("voter_id", userId);
-      if (res.error) throw res.error;
-    }
+    if (!userId) throw new Error("Sign in first.");
+    const res = await db.rpc(CONFIG.setVoteFn, {
+      p_voter: userId, p_lecture: id, p_on: !!want
+    });
+    if (res.error) throw res.error;
   }
 };
 
@@ -1962,7 +2062,7 @@ function paintRow(id){
   if (!ref) return;
   const on = mine.has(id);
   ref.cb.checked = on;
-  ref.cb.disabled = pending.has(id) || !canVote;
+  ref.cb.disabled = pending.has(id) || !userId;
   ref.tr.classList.toggle("mine", on);
   const n = counts[id] || 0;
   ref.count.textContent = n;
@@ -2006,17 +2106,31 @@ function updateStatus(){
   mineEl.textContent = n ? n + " picked" : "";
   if (!booted) return;
   statusEl.className = "status";
-  if (store === localStore){
-    statusEl.innerHTML = "<b>Demo mode</b> &mdash; " + n + " pick" + (n === 1 ? "" : "s") +
-      " saved in this browser only. Nothing is shared yet.";
-  } else {
-    statusEl.innerHTML = "<b>Live</b> &mdash; " + n + " pick" + (n === 1 ? "" : "s") +
-      " saved for everyone.";
+
+  const whoSignedOut = document.getElementById("whoSignedOut");
+  const whoSignedIn = document.getElementById("whoSignedIn");
+  const signedIn = !!userId;
+  whoSignedOut.hidden = signedIn;
+  whoSignedIn.hidden = !signedIn;
+  if (signedIn) document.getElementById("whoName").textContent = userName;
+
+  if (!signedIn){
+    statusEl.innerHTML = store === localStore
+      ? "Enter a name above to start marking lectures. This browser has no shared storage, so picks stay local."
+      : "Enter a name above to mark lectures. Counts are public; picks need a name.";
+    return;
   }
+
+  const picks = n + " pick" + (n === 1 ? "" : "s");
+  statusEl.innerHTML = store === localStore
+    ? "<b>" + esc(userName) + "</b> &mdash; " + picks +
+      " saved in this browser only (demo mode, nothing is shared)."
+    : "<b>" + esc(userName) + "</b> &mdash; " + picks +
+      " saved. Open the page anywhere and enter the same name to see them.";
 }
 
 async function toggleVote(id, want){
-  if (!canVote || pending.has(id)) { paintRow(id); return; }
+  if (!userId || pending.has(id)) { paintRow(id); toast("Enter your name first."); return; }
   if (mine.has(id) === want) return;
 
   const had = !want;
@@ -2089,7 +2203,7 @@ function render(){
       const n = counts[id] || 0;
       return "<tr data-id='" + id + "'" + (on ? " class='mine'" : "") + ">" +
         "<td class='pick'><input type='checkbox' data-id='" + id + "'" +
-          (on ? " checked" : "") + (canVote ? "" : " disabled") +
+          (on ? " checked" : "") + (userId ? "" : " disabled") +
           " aria-label='Mark this lecture as one I would attend'></td>" +
         "<td class='votes'><span class='n" + (n ? "" : " zero") + "'>" + n + "</span></td>" +
         "<td>" + esc(r[0]) +
@@ -2201,6 +2315,53 @@ refreshBtn.addEventListener("click", async function(){
   }
 });
 
+/* --- name sign-in --- */
+const nameInput = document.getElementById("nameInput");
+const signInBtn = document.getElementById("signInBtn");
+const signOutBtn = document.getElementById("signOutBtn");
+
+async function doSignIn(){
+  const name = normalizeName(nameInput.value);
+  if (name.length < 2){ toast("Please enter a name of at least two characters."); nameInput.focus(); return; }
+  signInBtn.disabled = true;
+  try {
+    const stored = await store.signIn(name);
+    nameInput.value = "";
+    render();
+    updateStatus();
+    toast("Signed in as " + stored + ".");
+  } catch (err){
+    toast("Could not sign in. " + (err && err.message ? err.message : "Please try again."));
+  } finally {
+    signInBtn.disabled = false;
+  }
+}
+
+signInBtn.addEventListener("click", doSignIn);
+nameInput.addEventListener("keydown", function(e){
+  if (e.key === "Enter"){ e.preventDefault(); doSignIn(); }
+});
+
+signOutBtn.addEventListener("click", async function(){
+  try { await store.signOut(); } catch (e){}
+  render();
+  updateStatus();
+  nameInput.focus();
+});
+
+// Offer names already in use so people re-enter the exact spelling rather
+// than minting a near-duplicate identity ("Maria" vs "maria ").
+async function loadNameSuggestions(){
+  if (store !== supaStore) return;
+  try {
+    const names = await store.nameSuggestions();
+    const dl = document.getElementById("nameOptions");
+    dl.innerHTML = names.map(function(n){
+      return "<option value='" + esc(n).replace(/'/g, "&#39;") + "'></option>";
+    }).join("");
+  } catch (e){}
+}
+
 /* --- boot --- */
 (async function boot(){
   const live = CONFIG.mode === "supabase" && CONFIG.supabaseUrl && CONFIG.supabaseKey;
@@ -2209,18 +2370,18 @@ refreshBtn.addEventListener("click", async function(){
 
   try {
     await store.init();
-    canVote = true;
   } catch (err){
     // Fall back to the local store rather than leaving a dead checkbox column.
     store = localStore;
-    canVote = true;
     try { await store.init(); } catch (e){}
-    toast("Shared storage unavailable — picks are being saved in this browser only.");
+    toast("Shared storage unavailable \u2014 picks are being saved in this browser only.");
   }
 
   booted = true;
   render();
   updateStatus();
+  if (!userId) nameInput.focus();
+  loadNameSuggestions();
 })();
 </script>
 </body>
