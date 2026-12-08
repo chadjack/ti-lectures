@@ -86,9 +86,31 @@
     background:#22201c; color:#faf8f3; font-size:13px; padding:9px 14px; border-radius:4px;
     opacity:0; pointer-events:none; transition:opacity .18s, transform .18s; z-index:100; max-width:80vw; }
   #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+
+  /* --- dark mode --- */
+  #darkToggle { position:fixed; top:14px; right:20px; z-index:50; font-size:12px; padding:4px 9px; }
+  body.dark { --line:#3a3630; --ink:#ece6d9; --muted:#a8a091; --accent:#d29090;
+    color:var(--ink); background:#000; }
+  body.dark select, body.dark button, body.dark input[type=text],
+  body.dark #themeBox > summary, body.dark #themeBox .panel,
+  body.dark .chk, body.dark .who, body.dark table { background:#111; color:var(--ink); }
+  body.dark input[type=checkbox] { accent-color:#d29090; }
+  body.dark #themeBox .panelbar { border-bottom-color:#2a2a2a; }
+  body.dark #themeList label:hover, body.dark tbody tr:hover { background:#1a1a1a; }
+  body.dark thead th { background:#1a1a1a; }
+  body.dark tbody td { border-bottom-color:#2a2a2a; }
+  body.dark td.notes { color:#cfc7b8; }
+  body.dark td.speaker .spk-votes.zero, body.dark tbody td.votes .n.zero { color:#7d766a; }
+  body.dark tbody tr.mine { background:#241f12; }
+  body.dark tbody tr.mine:hover { background:#2e2716; }
+  body.dark .no { color:#e09595; }
+  body.dark .yes { color:#8fce9b; }
+  body.dark #toast { background:#faf8f3; color:#111; }
 </style>
 </head>
 <body>
+
+<button type="button" id="darkToggle" aria-pressed="false" title="Toggle dark mode">Dark mode</button>
 
 <h1>Thomistic Institute U.S. Speaker Menu: Full Lecture Index</h1>
 <div class="sub">Source: U.S. Speaker Menu, 151 pp. One row per listed lecture. Availability is per speaker and reflects the menu's markers for spring 2027 (Jan-May 2027); it defaults to Yes where the menu states no restriction. Notes carry the menu's own rider in substance. Blank notes means no stated restriction, not a confirmed booking.</div>
@@ -2382,6 +2404,25 @@ async function loadNameSuggestions(){
   updateStatus();
   if (!userId) nameInput.focus();
   loadNameSuggestions();
+})();
+
+/* --- dark mode toggle --- */
+(function(){
+  const btn = document.getElementById("darkToggle");
+  const KEY = "ti-dark-mode";
+  let on = false;
+  try { on = localStorage.getItem(KEY) === "1"; } catch(e){}
+  function apply(state){
+    document.body.classList.toggle("dark", state);
+    btn.setAttribute("aria-pressed", state ? "true" : "false");
+    btn.textContent = state ? "Light mode" : "Dark mode";
+  }
+  apply(on);
+  btn.addEventListener("click", function(){
+    on = !document.body.classList.contains("dark");
+    apply(on);
+    try { localStorage.setItem(KEY, on ? "1" : "0"); } catch(e){}
+  });
 })();
 </script>
 </body>
