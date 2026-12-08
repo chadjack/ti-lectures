@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thomistic Institute Speaker Menu</title>
+</head>
+<body>
+<p>Redirecting to the lecture index&hellip;</p>
+<script>
+(function(){
+  const parts = window.location.pathname.split("/").filter(Boolean);
+  const isProjectPages = window.location.hostname.endsWith(".github.io") && parts.length >= 2;
+  const root = isProjectPages ? "/" + parts[0] + "/" : "/";
+  const bad = (isProjectPages ? parts.slice(1) : parts).join("/");
+  window.location.replace(root + "?invalid_chapter=" + encodeURIComponent(bad || "1"));
+})();
+</script>
+</body>
+</html>
