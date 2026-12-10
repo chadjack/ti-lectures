@@ -32,7 +32,7 @@ a { color:var(--accent); }
   margin-bottom:10px; padding-right:96px; font-size:13px; color:var(--muted); }
 .chapter-nav a { text-decoration:none; }
 .chapter-nav a:hover { text-decoration:underline; }
-.admin-trigger { margin-left:auto; font-size:12px; padding:4px 9px; color:var(--muted); }
+.admin-trigger { margin-right:100px; font-size:12px; padding:4px 9px; color:var(--muted); }
 
 /* --- chapter admin dialog --- */
 .admin-dialog { width:min(560px, calc(100vw - 28px)); max-height:calc(100vh - 36px);
