@@ -24,7 +24,10 @@
     signInFn: "sign_in",
     setVoteFn: "set_vote",
     myVotesFn: "my_votes",
-    nameSuggestFn: "name_suggestions"
+    nameSuggestFn: "name_suggestions",
+    adminListVotersFn: "admin_list_voters",
+    adminRemoveVoterFn: "admin_remove_voter",
+    adminClearChapterFn: "admin_clear_chapter"
   };
 
   const LS_DARK = "ti-dark-mode";
@@ -52,10 +55,21 @@
   let sortDir = 1;
   let lastView = [];
 
+  // Chapter admin state (passcode lives only in memory + tab-scoped sessionStorage)
+  let adminPasscode = "";
+  let adminVoters = [];
+  let adminConfirmVoterId = null;
+  let adminBusy = false;
+
   // DOM references populated once the shell is mounted
   let tb, q, availSel, themeBox, themeSummary, themeList, themeCount;
   let countEl, mineEl, onlyMineEl, statusEl, refreshBtn, toastEl;
   let nameInput, signInBtn, signOutBtn;
+  let adminOpenBtn, adminDialog, adminCloseBtn;
+  let adminSignInView, adminLoginForm, adminPassInput, adminLoginBtn, adminLoginErr;
+  let adminPanelView, adminRefreshBtn, adminSignOutBtn, adminPanelMsg;
+  let adminVoterSummary, adminVoterFilter, adminVoterList;
+  let adminClearConfirm, adminClearBtn;
 
   function esc(s){
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -79,6 +93,18 @@
 
   function lsSetRaw(k, v){
     try { localStorage.setItem(k, v); } catch(e){}
+  }
+
+  function ssGetRaw(k){
+    try { return sessionStorage.getItem(k); } catch(e){ return null; }
+  }
+
+  function ssSetRaw(k, v){
+    try { sessionStorage.setItem(k, v); } catch(e){}
+  }
+
+  function ssRemove(k){
+    try { sessionStorage.removeItem(k); } catch(e){}
   }
 
   function normalizeName(s){
@@ -162,7 +188,10 @@
     let topNavHtml = "";
     if (isChapter){
       topNavHtml =
-        "<div class='chapter-nav'><a href='" + escAttr(BASE) + "'>&larr; General lecture index (browse only)</a></div>";
+        "<div class='chapter-nav'>" +
+          "<a href='" + escAttr(BASE) + "'>&larr; General lecture index (browse only)</a>" +
+          "<button type='button' id='adminOpenBtn' class='admin-trigger'>Chapter admin</button>" +
+        "</div>";
     } else if (chapters.length){
       const links = chapters.map(function(ch){
         const isLast = lastSlug === ch.slug;
@@ -219,6 +248,52 @@
         "<th data-k='5' class='votecol'>Votes <span class='arrow'></span></th>"
       : "";
 
+    const adminDialogHtml = isChapter
+      ? "<dialog id='adminDialog' class='admin-dialog' aria-labelledby='adminDialogTitle'>" +
+          "<div class='admin-header'>" +
+            "<h2 id='adminDialogTitle'>Chapter admin: " + esc(activeChapter.name) + "</h2>" +
+            "<button type='button' id='adminCloseBtn' class='admin-close' aria-label='Close chapter admin'>Close</button>" +
+          "</div>" +
+          "<div id='adminSignInView' class='admin-body'>" +
+            "<p class='admin-desc'>Enter the chapter admin passcode for <b>" + esc(activeChapter.name) + "</b> to manage voters and votes.</p>" +
+            "<form id='adminLoginForm' class='admin-login-form'>" +
+              "<label class='sr-only' for='adminPassInput'>Chapter admin passcode</label>" +
+              "<input type='password' id='adminPassInput' placeholder='Chapter admin passcode' autocomplete='current-password' required>" +
+              "<button type='submit' id='adminLoginBtn'>Sign in</button>" +
+            "</form>" +
+            "<div id='adminLoginErr' class='admin-msg err' role='alert'></div>" +
+          "</div>" +
+          "<div id='adminPanelView' class='admin-body' hidden>" +
+            "<div class='admin-toolbar'>" +
+              "<span class='admin-signed-note'>Signed in for <b>" + esc(activeChapter.name) + "</b></span>" +
+              "<div class='admin-toolbar-actions'>" +
+                "<button type='button' id='adminRefreshBtn'>Refresh</button>" +
+                "<button type='button' id='adminSignOutBtn'>Sign out</button>" +
+              "</div>" +
+            "</div>" +
+            "<div id='adminPanelMsg' class='admin-msg' role='status' aria-live='polite'></div>" +
+            "<div class='admin-section'>" +
+              "<div class='admin-section-head'>" +
+                "<h3>Voters in " + esc(activeChapter.name) + "</h3>" +
+                "<span id='adminVoterSummary' class='admin-summary'></span>" +
+              "</div>" +
+              "<p class='admin-hint'>Removing a voter deletes both their voter record and all of their votes in this chapter.</p>" +
+              "<input type='text' id='adminVoterFilter' class='admin-filter' placeholder='Filter voters by name...' autocomplete='off'>" +
+              "<div id='adminVoterList' class='admin-voter-list'></div>" +
+            "</div>" +
+            "<div class='admin-section admin-danger'>" +
+              "<h3>Reset all votes in " + esc(activeChapter.name) + "</h3>" +
+              "<p class='admin-hint'>Permanently removes every voter record and vote in <b>" + esc(activeChapter.name) + "</b>. This cannot be undone.</p>" +
+              "<div class='admin-clear-row'>" +
+                "<label for='adminClearConfirm'>Type <code>" + esc(activeChapter.slug) + "</code> to confirm:</label>" +
+                "<input type='text' id='adminClearConfirm' placeholder='" + escAttr(activeChapter.slug) + "' autocomplete='off' spellcheck='false'>" +
+                "<button type='button' id='adminClearBtn' class='btn-danger' disabled>Remove all votes</button>" +
+              "</div>" +
+            "</div>" +
+          "</div>" +
+        "</dialog>"
+      : "";
+
     app.innerHTML =
       "<button type='button' id='darkToggle' aria-pressed='false' title='Toggle dark mode'>Dark mode</button>" +
       (isChapter ? topNavHtml : "") +
@@ -263,6 +338,7 @@
           "<tbody id='tb'></tbody>" +
         "</table>" +
       "</div>" +
+      adminDialogHtml +
       "<div id='toast' role='status' aria-live='polite'></div>";
 
     tb = document.getElementById("tb");
@@ -282,9 +358,30 @@
     signInBtn = document.getElementById("signInBtn");
     signOutBtn = document.getElementById("signOutBtn");
 
+    adminOpenBtn = document.getElementById("adminOpenBtn");
+    adminDialog = document.getElementById("adminDialog");
+    adminCloseBtn = document.getElementById("adminCloseBtn");
+    adminSignInView = document.getElementById("adminSignInView");
+    adminLoginForm = document.getElementById("adminLoginForm");
+    adminPassInput = document.getElementById("adminPassInput");
+    adminLoginBtn = document.getElementById("adminLoginBtn");
+    adminLoginErr = document.getElementById("adminLoginErr");
+    adminPanelView = document.getElementById("adminPanelView");
+    adminRefreshBtn = document.getElementById("adminRefreshBtn");
+    adminSignOutBtn = document.getElementById("adminSignOutBtn");
+    adminPanelMsg = document.getElementById("adminPanelMsg");
+    adminVoterSummary = document.getElementById("adminVoterSummary");
+    adminVoterFilter = document.getElementById("adminVoterFilter");
+    adminVoterList = document.getElementById("adminVoterList");
+    adminClearConfirm = document.getElementById("adminClearConfirm");
+    adminClearBtn = document.getElementById("adminClearBtn");
+
     initDarkMode();
     bindCommonEvents();
-    if (isChapter) bindVotingEvents();
+    if (isChapter){
+      bindVotingEvents();
+      bindAdminEvents();
+    }
   }
 
   function showDataError(message){
@@ -453,6 +550,15 @@
       allVotes[userId] = Array.from(set);
       lsSet(chapterKey("ti-local-votes-v2"), allVotes);
       rebuildLocalTallies();
+    },
+    async adminListVoters(){
+      throw new Error("Chapter admin is only available when shared storage (Supabase) is connected.");
+    },
+    async adminRemoveVoter(){
+      throw new Error("Chapter admin is only available when shared storage (Supabase) is connected.");
+    },
+    async adminClearChapter(){
+      throw new Error("Chapter admin is only available when shared storage (Supabase) is connected.");
     }
   };
 
@@ -564,6 +670,51 @@
         p_on: !!want
       });
       if (res.error) throw res.error;
+    },
+
+    async adminListVoters(passcode){
+      const res = await db.rpc(CONFIG.adminListVotersFn, {
+        p_chapter: activeChapter.slug,
+        p_passcode: passcode
+      });
+      if (res.error) throw res.error;
+      if (!res.data || !res.data.ok){
+        const err = new Error((res.data && res.data.error) || "Invalid passcode.");
+        err.isAuthError = true;
+        throw err;
+      }
+      return Array.isArray(res.data.voters) ? res.data.voters : [];
+    },
+
+    async adminRemoveVoter(passcode, voterId){
+      const res = await db.rpc(CONFIG.adminRemoveVoterFn, {
+        p_chapter: activeChapter.slug,
+        p_passcode: passcode,
+        p_voter: voterId
+      });
+      if (res.error) throw res.error;
+      if (!res.data || !res.data.ok){
+        const msg = (res.data && res.data.error) || "Could not remove voter.";
+        const err = new Error(msg);
+        if (/invalid passcode|too many failed attempts/i.test(msg)) err.isAuthError = true;
+        throw err;
+      }
+      return res.data;
+    },
+
+    async adminClearChapter(passcode){
+      const res = await db.rpc(CONFIG.adminClearChapterFn, {
+        p_chapter: activeChapter.slug,
+        p_passcode: passcode
+      });
+      if (res.error) throw res.error;
+      if (!res.data || !res.data.ok){
+        const msg = (res.data && res.data.error) || "Could not clear chapter votes.";
+        const err = new Error(msg);
+        if (/invalid passcode|too many failed attempts/i.test(msg)) err.isAuthError = true;
+        throw err;
+      }
+      return res.data;
     }
   };
 
@@ -651,19 +802,34 @@
     paintSpeakerTallies();
     updateStatus();
 
+    let sessionReset = false;
     try {
       await store.setVote(id, want);
     } catch (err){
       if (had) mine.add(id); else mine.delete(id);
       counts[id] = Math.max(0, (counts[id] || 0) + (want ? -1 : 1));
-      toast("Could not save that pick. " + (err && err.message ? err.message : "Please try again."));
+      const msg = err && err.message ? err.message : "Please try again.";
+      if (/unknown voter/i.test(msg)){
+        sessionReset = true;
+        try { await store.signOut(); } catch (e){}
+        try { await store.refresh(); } catch (e){}
+        toast("Your voter record was reset by a chapter admin. Please sign in again.", 4500);
+      } else {
+        toast("Could not save that pick. " + msg);
+      }
     } finally {
       pending.delete(id);
-      try { await store.refreshSpeakerTallies(); } catch (e){}
-      paintRow(id);
-      paintSpeakerTallies();
-      updateStatus();
-      if (onlyMineEl && onlyMineEl.checked) render();
+      if (sessionReset){
+        render();
+        updateStatus();
+        loadNameSuggestions();
+      } else {
+        try { await store.refreshSpeakerTallies(); } catch (e){}
+        paintRow(id);
+        paintSpeakerTallies();
+        updateStatus();
+        if (onlyMineEl && onlyMineEl.checked) render();
+      }
     }
   }
 
@@ -886,6 +1052,302 @@
       render();
       updateStatus();
       nameInput.focus();
+    });
+  }
+
+  /* --- chapter admin modal --- */
+  function adminSessionKey(){
+    return chapterKey("ti-admin-passcode-v1");
+  }
+
+  function clearAdminSession(loginError){
+    adminPasscode = "";
+    adminVoters = [];
+    adminConfirmVoterId = null;
+    ssRemove(adminSessionKey());
+    if (adminPassInput) adminPassInput.value = "";
+    if (adminClearConfirm) adminClearConfirm.value = "";
+    if (adminVoterFilter) adminVoterFilter.value = "";
+    if (adminPanelMsg){
+      adminPanelMsg.textContent = "";
+      adminPanelMsg.className = "admin-msg";
+    }
+    if (adminSignInView) adminSignInView.hidden = false;
+    if (adminPanelView) adminPanelView.hidden = true;
+    if (adminLoginErr) adminLoginErr.textContent = loginError || "";
+    updateAdminClearButton();
+  }
+
+  function setAdminPanelMessage(msg, isError){
+    if (!adminPanelMsg) return;
+    adminPanelMsg.textContent = msg || "";
+    adminPanelMsg.className = "admin-msg" + (isError ? " err" : "");
+  }
+
+  function updateAdminClearButton(){
+    if (!adminClearBtn || !adminClearConfirm || !activeChapter) return;
+    const typed = adminClearConfirm.value.trim().toLowerCase();
+    adminClearBtn.disabled = adminBusy || typed !== activeChapter.slug;
+  }
+
+  function setAdminBusy(busy){
+    adminBusy = busy;
+    if (adminLoginBtn) adminLoginBtn.disabled = busy;
+    if (adminRefreshBtn) adminRefreshBtn.disabled = busy;
+    if (adminSignOutBtn) adminSignOutBtn.disabled = busy;
+    updateAdminClearButton();
+    renderAdminVoters();
+  }
+
+  function renderAdminVoters(){
+    if (!adminVoterList || !adminVoterSummary) return;
+
+    const totalVotes = adminVoters.reduce(function(sum, v){
+      return sum + (Number(v.vote_count) || 0);
+    }, 0);
+    adminVoterSummary.textContent =
+      adminVoters.length + " voter" + (adminVoters.length === 1 ? "" : "s") + ", " +
+      totalVotes + " vote" + (totalVotes === 1 ? "" : "s");
+
+    const term = adminVoterFilter ? adminVoterFilter.value.trim().toLowerCase() : "";
+    const filtered = term
+      ? adminVoters.filter(function(v){ return String(v.name || "").toLowerCase().indexOf(term) >= 0; })
+      : adminVoters;
+
+    if (adminVoters.length === 0){
+      adminVoterList.innerHTML = "<div class='admin-empty'>No voters in this chapter yet.</div>";
+      return;
+    }
+    if (filtered.length === 0){
+      adminVoterList.innerHTML = "<div class='admin-empty'>No voters match that filter.</div>";
+      return;
+    }
+
+    adminVoterList.innerHTML = filtered.map(function(v){
+      const id = String(v.id);
+      const count = Number(v.vote_count) || 0;
+      const votesLabel = count + " vote" + (count === 1 ? "" : "s");
+      const confirming = adminConfirmVoterId === id;
+      const disabledAttr = adminBusy ? " disabled" : "";
+
+      const actions = confirming
+        ? "<div class='admin-row-actions'>" +
+            "<button type='button' class='btn-danger' data-admin-action='confirm-remove' data-voter-id='" + escAttr(id) + "'" + disabledAttr + ">Confirm delete</button>" +
+            "<button type='button' data-admin-action='cancel-remove' data-voter-id='" + escAttr(id) + "'" + disabledAttr + ">Cancel</button>" +
+          "</div>"
+        : "<div class='admin-row-actions'>" +
+            "<button type='button' class='btn-danger-subtle' data-admin-action='ask-remove' data-voter-id='" + escAttr(id) + "'" + disabledAttr + ">Remove</button>" +
+          "</div>";
+
+      return "<div class='admin-voter-row" + (confirming ? " confirming" : "") + "'>" +
+        "<div class='admin-voter-info'>" +
+          "<span class='admin-voter-name'>" + esc(v.name) + "</span>" +
+          "<span class='admin-voter-votes'>" + esc(votesLabel) + "</span>" +
+        "</div>" +
+        actions +
+      "</div>";
+    }).join("");
+  }
+
+  async function loadAdminVoters(passcode, silent){
+    if (!store) return false;
+    setAdminBusy(true);
+    if (!silent) setAdminPanelMessage("", false);
+    if (adminLoginErr) adminLoginErr.textContent = "";
+
+    try {
+      const voters = await store.adminListVoters(passcode);
+      adminPasscode = passcode;
+      ssSetRaw(adminSessionKey(), passcode);
+      adminVoters = voters;
+      adminConfirmVoterId = null;
+      adminSignInView.hidden = true;
+      adminPanelView.hidden = false;
+      renderAdminVoters();
+      updateAdminClearButton();
+      return true;
+    } catch (err){
+      const msg = err && err.message ? err.message : "Could not verify passcode.";
+      if (err && err.isAuthError){
+        clearAdminSession(msg);
+      } else if (adminPasscode){
+        setAdminPanelMessage(msg, true);
+      } else if (adminLoginErr){
+        adminLoginErr.textContent = msg;
+      }
+      return false;
+    } finally {
+      setAdminBusy(false);
+    }
+  }
+
+  async function openAdminDialog(){
+    if (!adminDialog || !activeChapter) return;
+    adminConfirmVoterId = null;
+    if (adminClearConfirm) adminClearConfirm.value = "";
+    updateAdminClearButton();
+
+    if (typeof adminDialog.showModal === "function"){
+      if (!adminDialog.open) adminDialog.showModal();
+    } else {
+      adminDialog.setAttribute("open", "");
+    }
+
+    const saved = adminPasscode || ssGetRaw(adminSessionKey()) || "";
+    if (saved){
+      const ok = await loadAdminVoters(saved, true);
+      if (ok) return;
+    } else {
+      clearAdminSession("");
+    }
+
+    if (adminPassInput) adminPassInput.focus();
+  }
+
+  function closeAdminDialog(){
+    if (!adminDialog) return;
+    adminConfirmVoterId = null;
+    if (adminClearConfirm) adminClearConfirm.value = "";
+    updateAdminClearButton();
+    if (typeof adminDialog.close === "function" && adminDialog.open){
+      adminDialog.close();
+    } else {
+      adminDialog.removeAttribute("open");
+    }
+  }
+
+  function bindAdminEvents(){
+    if (!adminOpenBtn || !adminDialog) return;
+
+    adminOpenBtn.addEventListener("click", openAdminDialog);
+    adminCloseBtn.addEventListener("click", closeAdminDialog);
+
+    adminDialog.addEventListener("click", function(e){
+      if (e.target === adminDialog) closeAdminDialog();
+    });
+
+    adminLoginForm.addEventListener("submit", async function(e){
+      e.preventDefault();
+      if (adminBusy) return;
+      const pass = adminPassInput.value;
+      if (!pass){
+        adminLoginErr.textContent = "Please enter the chapter admin passcode.";
+        adminPassInput.focus();
+        return;
+      }
+      const ok = await loadAdminVoters(pass, false);
+      if (ok){
+        adminPassInput.value = "";
+      } else {
+        adminPassInput.select();
+      }
+    });
+
+    adminRefreshBtn.addEventListener("click", async function(){
+      if (adminBusy || !adminPasscode) return;
+      const ok = await loadAdminVoters(adminPasscode, false);
+      if (ok) setAdminPanelMessage("Voter list refreshed.", false);
+    });
+
+    adminSignOutBtn.addEventListener("click", function(){
+      clearAdminSession("");
+      toast("Signed out of chapter admin.");
+      if (adminPassInput) adminPassInput.focus();
+    });
+
+    adminVoterFilter.addEventListener("input", renderAdminVoters);
+
+    adminVoterList.addEventListener("click", async function(e){
+      const btn = e.target.closest ? e.target.closest("button[data-admin-action]") : null;
+      if (!btn || adminBusy) return;
+      const action = btn.getAttribute("data-admin-action");
+      const voterId = btn.getAttribute("data-voter-id");
+      if (!voterId) return;
+
+      if (action === "ask-remove"){
+        adminConfirmVoterId = voterId;
+        setAdminPanelMessage("", false);
+        renderAdminVoters();
+        return;
+      }
+      if (action === "cancel-remove"){
+        adminConfirmVoterId = null;
+        renderAdminVoters();
+        return;
+      }
+      if (action === "confirm-remove"){
+        if (!adminPasscode) return;
+        setAdminBusy(true);
+        setAdminPanelMessage("", false);
+        try {
+          const result = await store.adminRemoveVoter(adminPasscode, voterId);
+          adminConfirmVoterId = null;
+          if (userId && userId === voterId){
+            await store.signOut();
+          }
+          await store.refresh();
+          render();
+          updateStatus();
+          loadNameSuggestions();
+
+          adminVoters = await store.adminListVoters(adminPasscode);
+          renderAdminVoters();
+
+          const deletedVotes = Number(result.deleted_votes) || 0;
+          const summary = "Removed " + result.voter_name + " (" + deletedVotes + " vote" + (deletedVotes === 1 ? "" : "s") + ").";
+          setAdminPanelMessage(summary, false);
+          toast(summary);
+        } catch (err){
+          const msg = err && err.message ? err.message : "Could not remove voter.";
+          if (err && err.isAuthError){
+            clearAdminSession(msg);
+          } else {
+            setAdminPanelMessage(msg, true);
+          }
+        } finally {
+          setAdminBusy(false);
+        }
+      }
+    });
+
+    adminClearConfirm.addEventListener("input", updateAdminClearButton);
+
+    adminClearBtn.addEventListener("click", async function(){
+      if (adminBusy || !adminPasscode || !activeChapter) return;
+      if (adminClearConfirm.value.trim().toLowerCase() !== activeChapter.slug) return;
+
+      setAdminBusy(true);
+      setAdminPanelMessage("", false);
+      try {
+        const result = await store.adminClearChapter(adminPasscode);
+        adminClearConfirm.value = "";
+        adminConfirmVoterId = null;
+        if (userId){
+          await store.signOut();
+        }
+        await store.refresh();
+        render();
+        updateStatus();
+        loadNameSuggestions();
+
+        adminVoters = await store.adminListVoters(adminPasscode);
+        renderAdminVoters();
+
+        const dv = Number(result.deleted_voters) || 0;
+        const dc = Number(result.deleted_votes) || 0;
+        const summary = "Removed " + dv + " voter" + (dv === 1 ? "" : "s") + " and " + dc + " vote" + (dc === 1 ? "" : "s") + " from " + activeChapter.name + ".";
+        setAdminPanelMessage(summary, false);
+        toast(summary, 4200);
+      } catch (err){
+        const msg = err && err.message ? err.message : "Could not clear chapter votes.";
+        if (err && err.isAuthError){
+          clearAdminSession(msg);
+        } else {
+          setAdminPanelMessage(msg, true);
+        }
+      } finally {
+        setAdminBusy(false);
+      }
     });
   }
 
