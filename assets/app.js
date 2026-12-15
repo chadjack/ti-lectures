@@ -202,8 +202,7 @@
       }).join("");
       topNavHtml =
         "<nav class='chapters' aria-label='Supported chapters'>" +
-          "<span class='chapters-label'>Chapters:</span>" +
-          links +
+          "<span class='chapters-label'>Chapters:</span>" + links +
           "<span class='chapters-hint'>Select your chapter to vote.</span>" +
         "</nav>";
     }
@@ -933,6 +932,41 @@
     if (isChapter) paintSpeakerTallies();
   }
 
+  /* --- shareable search link: #<search terms> --- */
+  // Reads the URL fragment as a search term. Returns null when there is no
+  // fragment, so an ordinary visit leaves the search box untouched.
+  function searchFromHash(){
+    const raw = window.location.hash.replace(/^#/, "");
+    if (!raw) return null;
+    try {
+      return decodeURIComponent(raw).replace(/\+/g, " ").trim();
+    } catch (e){
+      return raw.replace(/\+/g, " ").trim();
+    }
+  }
+
+  // Fills the search box from the URL fragment. Returns true when the
+  // fragment carried a term.
+  function applySearchFromHash(){
+    const term = searchFromHash();
+    if (term === null) return false;
+    q.value = term;
+    return true;
+  }
+
+  // Keeps the address bar shareable: typing a search rewrites the fragment
+  // with replaceState, so no extra history entries pile up.
+  function syncHashToSearch(){
+    const term = q.value.trim();
+    try {
+      if (term){
+        window.history.replaceState(null, "", "#" + encodeURIComponent(term));
+      } else if (window.location.hash){
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      }
+    } catch (e){}
+  }
+
   function bindCommonEvents(){
     document.querySelectorAll("thead th").forEach(function(th){
       if (!th.dataset.k) return;
@@ -958,6 +992,13 @@
     });
 
     [q, availSel].forEach(function(el){ el.addEventListener("input", render); });
+
+    q.addEventListener("input", syncHashToSearch);
+
+    // A new #fragment pasted into this tab re-runs the search.
+    window.addEventListener("hashchange", function(){
+      if (applySearchFromHash()) render();
+    });
 
     document.getElementById("csv").addEventListener("click", function(){
       const c = function(v){ return '"' + String(v).replace(/"/g, '""') + '"'; };
@@ -1406,6 +1447,7 @@
       }
     }
 
+    applySearchFromHash();
     booted = true;
     render();
     updateStatus();
